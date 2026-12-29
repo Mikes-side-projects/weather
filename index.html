@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Winston-Salem weather</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🌦️</text></svg>">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="">
+  <link rel="stylesheet" href="style.css">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="" defer></script>
+  <script src="app.js" defer></script>
+  <script src="https://unpkg.com/alpinejs@3.14.9/dist/cdn.min.js" integrity="sha384-9Ax3MmS9AClxJyd5/zafcXXjxmwFhZCdsT6HJoJjarvCaAkJlk5QDzjLJm+Wdx5F" crossorigin="" defer></script>
+</head>
+<body>
+  <main>
+    <section class="radar" x-data="radar" aria-label="Radar">
+      <div id="map"></div>
+      <div class="bar" x-cloak>
+        <button class="play" @click="toggle()" :aria-label="playing ? 'Pause radar' : 'Play radar'" x-text="playing ? '❚❚' : '▶'"></button>
+        <div class="times">
+          <div class="age" :class="{ stale }" x-text="ageText"></div>
+          <div class="sub" x-text="frameText"></div>
+        </div>
+        <div class="ticks" aria-hidden="true">
+          <template x-for="f in frames" :key="f.ts">
+            <i :class="{ ready: f.ready, on: f.ts === shown }"></i>
+          </template>
+        </div>
+      </div>
+      <p class="error" x-cloak x-show="error" x-text="error" role="status"></p>
+    </section>
+
+    <div class="forecast" x-data="forecast" x-cloak>
+      <div class="side">
+        <p class="error" x-show="error" x-text="error" role="status"></p>
+        <p class="muted" x-show="!data && !error">Loading forecast…</p>
+        <template x-if="data">
+        <div>
+          <section class="now">
+            <h1>Winston-Salem</h1>
+            <div class="now-main">
+              <span class="icon" x-text="data.now.icon" aria-hidden="true"></span>
+              <span class="temp" x-text="data.now.temp + '°'"></span>
+              <div>
+                <div x-text="data.now.label"></div>
+                <div class="muted" x-text="`Feels like ${data.now.feels}° · Wind ${data.now.wind} mph`"></div>
+                <div class="muted" x-text="`Sunrise ${data.sunrise} · Sunset ${data.sunset}`"></div>
+              </div>
+            </div>
+          </section>
+
+          <section>
+            <h2>Next 24 hours</h2>
+            <ol class="hours" tabindex="0" aria-label="Hourly forecast">
+              <template x-for="h in data.hours" :key="h.time">
+                <li>
+                  <span class="muted" x-text="h.name"></span>
+                  <span class="icon" x-text="h.icon" role="img" :aria-label="h.label"></span>
+                  <strong x-text="h.temp + '°'"></strong>
+                  <span class="rain" :class="{ dry: h.chance < 20 }" x-text="h.chance + '%'" :aria-label="h.chance + '% chance of rain'"></span>
+                </li>
+              </template>
+            </ol>
+          </section>
+        </div>
+        </template>
+      </div>
+
+      <template x-if="data">
+          <section class="ten">
+            <h2>10 days</h2>
+
+            <!-- Wide screens: day columns with hourly charts lined up underneath -->
+            <div class="outlook">
+              <ol class="cols">
+                <template x-for="d in data.days" :key="d.time">
+                  <li>
+                    <strong x-text="d.date"></strong>
+                    <span class="icon" x-text="d.icon" aria-hidden="true"></span>
+                    <span class="muted" x-text="d.label"></span>
+                    <span><strong x-text="d.max + '°'"></strong> <span class="muted" x-text="d.min + '°'"></span></span>
+                    <span class="rain" :class="{ dry: d.chance < 20 }" x-text="d.chance + '%'"></span>
+                    <span class="muted amount" x-text="d.amount && d.amount + ' in'"></span>
+                  </li>
+                </template>
+              </ol>
+              <div class="plots" tabindex="0" role="group"
+                   aria-label="Hourly temperature, chance of rain and cloud cover for 10 days. Use the left and right arrow keys to read each hour."
+                   @pointermove="point($event)" @pointerdown="point($event)" @pointerleave="hover = null" @blur="hover = null"
+                   @keydown.left.prevent="step(-1)" @keydown.right.prevent="step(1)" @keydown.escape="hover = null">
+                <div class="legend"><span><i class="k-temp"></i>Temperature</span></div>
+                <div class="plot">
+                  <template x-for="t in data.chart.ticks" :key="t.value">
+                    <span class="tick" :style="`top:${t.y}%`" x-text="t.value + '°'"></span>
+                  </template>
+                  <svg viewBox="0 0 240 100" preserveAspectRatio="none" aria-hidden="true">
+                    <path class="grid" :d="data.chart.tempGrid"></path>
+                    <path class="freezing" :d="data.chart.freezing"></path>
+                    <path class="temp-line" :d="data.chart.temp"></path>
+                  </svg>
+                </div>
+                <div class="legend">
+                  <span><i class="k-rain"></i>Chance of rain</span>
+                  <span><i class="k-cloud"></i>Cloud cover</span>
+                </div>
+                <div class="plot">
+                  <span class="tick" style="top:0">100%</span>
+                  <span class="tick" style="top:50%">50%</span>
+                  <span class="tick" style="top:100%">0%</span>
+                  <svg viewBox="0 0 240 100" preserveAspectRatio="none" aria-hidden="true">
+                    <path class="cloud-area" :d="data.chart.cloudArea"></path>
+                    <path class="grid" :d="data.chart.percentGrid"></path>
+                    <path class="cloud-line" :d="data.chart.cloud"></path>
+                    <path class="rain-area" :d="data.chart.rainArea"></path>
+                    <path class="rain-line" :d="data.chart.rain"></path>
+                  </svg>
+                </div>
+                <i class="marker now-line" :style="`left:${data.chart.now}%`"></i>
+                <i class="marker" x-show="hover !== null" :style="`left:${hoverX}%`"></i>
+                <div class="tip" x-show="hover !== null" :style="`left:${hoverX}%;transform:translateX(-${hoverX}%)`" aria-live="polite">
+                  <strong x-text="hovered.name"></strong>
+                  <span x-text="hovered.temp"></span>
+                  <span x-text="hovered.rain"></span>
+                  <span x-text="hovered.cloud"></span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Phones: the simple list -->
+            <ol class="days">
+              <template x-for="d in data.days" :key="d.time">
+                <li>
+                  <span x-text="d.name"></span>
+                  <span class="icon" x-text="d.icon" role="img" :aria-label="d.label"></span>
+                  <span class="rain" :class="{ dry: d.chance < 20 }" x-text="d.chance + '%'" :aria-label="d.chance + '% chance of rain'"></span>
+                  <span class="muted num" x-text="d.min + '°'"></span>
+                  <span class="range"><i :style="`left:${d.left}%;width:${d.width}%`"></i></span>
+                  <strong class="num" x-text="d.max + '°'"></strong>
+                </li>
+              </template>
+            </ol>
+          </section>
+      </template>
+      <footer class="muted">
+        Forecast by <a href="https://open-meteo.com/">Open-Meteo</a>.
+        Radar from <a href="https://www.weather.gov/">NOAA/National Weather Service</a>.
+        Map © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>.
+      </footer>
+    </div>
+  </main>
+</body>
+</html>

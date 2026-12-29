@@ -1,0 +1,99 @@
+:root {
+  --bg: #f4f6f8; --card: #fff; --text: #17202a; --muted: #5b6875; --line: #dfe5ea;
+  --accent: #1769e0; --warn-bg: #fff1d6; --warn: #7a4b00;
+  --temp: #d1432f; --rain: #1769e0; --cloud: #8a96a3;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #10151b; --card: #1a222b; --text: #eef2f6; --muted: #9dabb8; --line: #2c3743;
+    --accent: #6caeff; --warn-bg: #3d2e10; --warn: #ffd58a;
+    --temp: #e0604c; --rain: #3987e5; --cloud: #8593a1;
+  }
+}
+* { box-sizing: border-box; }
+[x-cloak] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.4 system-ui, sans-serif; }
+h1, h2, p, ol { margin: 0; padding: 0; }
+ol { list-style: none; }
+h1 { font-size: 1.1rem; }
+h2 { font-size: .95rem; color: var(--muted); margin-bottom: .5rem; }
+.muted { color: var(--muted); font-size: .875rem; }
+.error { background: var(--warn-bg); color: var(--warn); padding: .5rem 1rem; font-size: .875rem; }
+.icon { font-size: 1.35rem; line-height: 1.3; }
+
+/* Radar */
+.radar { display: flex; flex-direction: column; background: var(--card); }
+#map { height: 58vh; height: 58svh; min-height: 300px; background: #e8ebed; z-index: 0; }
+.base { filter: grayscale(.85) contrast(.8) brightness(1.12); }
+.bar { display: grid; grid-template-columns: auto 1fr; gap: .5rem .75rem; align-items: center; padding: .6rem 1rem; }
+.age { font-weight: 700; font-size: 1.1rem; }
+.age.stale { color: var(--warn); }
+.sub { color: var(--muted); font-size: .85rem; min-height: 1.2em; white-space: nowrap; font-variant-numeric: tabular-nums; }
+button { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 999px; min-height: 44px; cursor: pointer; }
+.play { width: 44px; padding: 0; }
+.ticks { grid-column: 1 / -1; display: flex; gap: 3px; height: 4px; }
+.ticks i { flex: 1; border-radius: 2px; background: var(--line); }
+.ticks i.ready { background: var(--muted); opacity: .5; }
+.ticks i.on { background: var(--accent); opacity: 1; }
+
+/* Forecast */
+.forecast { padding: 1rem; min-width: 0; }
+.forecast .error { border-radius: 8px; margin-bottom: 1rem; }
+.forecast section { background: var(--card); border-radius: 12px; padding: 1rem; margin-bottom: 1rem; }
+.now-main { display: flex; align-items: center; gap: .75rem; }
+.now-main .muted { font-size: .8rem; }
+.now-main .icon { font-size: 2.5rem; }
+.temp { font-size: 3rem; font-weight: 600; line-height: 1.1; }
+.hours { display: flex; overflow-x: auto; margin: 0 -1rem; padding: 0 .5rem .5rem; }
+.hours li { flex: 0 0 60px; display: flex; flex-direction: column; align-items: center; gap: .15rem; white-space: nowrap; }
+.rain { color: var(--accent); font-weight: 600; font-size: .875rem; }
+.rain.dry { color: var(--muted); font-weight: 400; }
+.days li { display: grid; grid-template-columns: 3.2rem 2rem 2.8rem 2.2rem 1fr 2.2rem; gap: .4rem; align-items: center; padding: .4rem 0; border-top: 1px solid var(--line); }
+.days li:first-child { border-top: 0; }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.range { position: relative; height: 5px; border-radius: 3px; background: var(--line); }
+.range i { position: absolute; inset-block: 0; border-radius: 3px; background: var(--accent); }
+footer a { color: inherit; }
+
+/* 10-day charts (wide screens only) */
+.outlook { display: none; padding-left: 2.6rem; }
+.cols { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); }
+.cols li { display: flex; flex-direction: column; align-items: center; gap: .1rem; padding: 0 .2rem .5rem; text-align: center; border-left: 1px solid var(--line); }
+.cols li:last-child { border-right: 1px solid var(--line); }
+.cols .icon { font-size: 2rem; }
+.cols li > .muted:not(.amount) { line-height: 1.25; min-height: 2.5em; }
+.cols li > strong { white-space: nowrap; font-size: .85rem; }
+.cols .amount { min-height: 1.4em; }
+.plots { position: relative; cursor: crosshair; }
+.legend { position: relative; z-index: 1; background: var(--card); display: flex; gap: 1rem; padding: .75rem 0 .5rem; font-size: .8rem; color: var(--muted); }
+.legend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; margin-right: .4rem; vertical-align: middle; }
+.k-temp { background: var(--temp); }
+.k-rain { background: var(--rain); }
+.k-cloud { background: var(--cloud); }
+.plot { position: relative; height: 130px; }
+.plot svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.plot path { fill: none; stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.plot .grid { stroke: var(--line); stroke-width: 1; }
+.plot .freezing { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 5 5; }
+.plot .temp-line { stroke: var(--temp); }
+.plot .rain-line { stroke: var(--rain); }
+.plot .cloud-line { stroke: var(--cloud); stroke-width: 1.5; }
+.plot .rain-area { stroke: none; fill: var(--rain); fill-opacity: .4; }
+.plot .cloud-area { stroke: none; fill: var(--cloud); fill-opacity: .2; }
+.tick { position: absolute; right: 100%; margin-right: .5rem; transform: translateY(-50%); font-size: .75rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.marker { position: absolute; top: 2rem; bottom: 0; width: 1px; background: var(--muted); pointer-events: none; }
+.now-line { background: var(--text); width: 2px; }
+.tip { position: absolute; z-index: 2; top: 0; display: flex; gap: .75rem; padding: .3rem .6rem; border-radius: 6px; background: var(--text); color: var(--card); font-size: .8rem; white-space: nowrap; pointer-events: none; }
+
+@media (min-width: 900px) {
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 420px; }
+  .forecast { display: contents; }
+  .radar { min-height: max(62vh, 420px); }
+  .hours { display: grid; grid-template-columns: repeat(6, 1fr); row-gap: .6rem; margin: 0; padding: 0; }
+  #map { flex: 1; height: auto; min-height: 0; }
+  .side { padding: 1rem 1rem 0; min-width: 0; }
+  .forecast .ten { grid-column: 1 / -1; margin: 1rem; min-width: 0; }
+  .outlook { display: block; }
+  .days { display: none; }
+  footer { grid-column: 1 / -1; padding: 0 1rem 1rem; }
+}
