@@ -209,6 +209,41 @@ function mergeRadar(pixels, types, size) {
   }
 }
 
+// OpenStreetMap shades forests and parks green, which looks like weather or
+// terrain here. Repaint anything green as plain land, keeping lines and labels
+// drawn over it.
+const LAND = [242, 239, 233];
+const FOREST_GREEN = 209; // green level of OSM's darkest common fill
+
+function flattenGreens(data) {
+  for (let i = 0; i < data.length; i += 4) {
+    const [r, g, b] = [data[i], data[i + 1], data[i + 2]];
+    if (g <= r || g <= b) continue;
+    const shade = Math.min(1, g / FOREST_GREEN);
+    for (let c = 0; c < 3; c++) data[i + c] = LAND[c] * shade;
+  }
+}
+
+const PlainMap = L.GridLayer.extend({
+  createTile({ x, y, z }, done) {
+    const tile = document.createElement('canvas');
+    tile.width = tile.height = 256;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      const context = tile.getContext('2d', { willReadFrequently: true });
+      context.drawImage(img, 0, 0);
+      const image = context.getImageData(0, 0, 256, 256);
+      flattenGreens(image.data);
+      context.putImageData(image, 0, 0);
+      done(null, tile);
+    };
+    img.onerror = () => done(new Error('Map tile failed'), tile);
+    img.src = `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
+    return tile;
+  },
+});
+
 // A square around the center, as map meters for NOAA and as Leaflet bounds.
 function createArea({ miles, size, wide = false }) {
   const { x, y } = L.CRS.EPSG3857.project(L.latLng(CENTER));
@@ -310,8 +345,9 @@ function radar() {
     createMap() {
       const touch = matchMedia('(pointer: coarse)').matches;
       map = L.map('map', {
-        // On touch, one finger scrolls the page and two fingers move the map.
-        dragging: !touch,
+        // Let a pinch stop close to where the fingers do, not at the next whole zoom.
+        zoomSnap: touch ? 0.25 : 1,
+        bounceAtZoomLimits: false,
         scrollWheelZoom: false,
         fadeAnimation: false,
         zoomControl: false,
@@ -319,10 +355,12 @@ function radar() {
         maxZoom: 12,
       });
       map.attributionControl.setPrefix(false);
-      if (!touch) L.control.zoom({ position: 'bottomright' }).addTo(map);
-      map.fitBounds(L.latLng(CENTER).toBounds(VIEW_RADIUS_MILES * 2 * MILE));
-      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      L.control.zoom({ position: 'bottomright' }).addTo(map);
+      const start = L.latLng(CENTER).toBounds(VIEW_RADIUS_MILES * 2 * MILE);
+      map.setView(CENTER, Math.floor(map.getBoundsZoom(start))); // whole zooms are sharpest
+      new PlainMap({
         className: 'base',
+        maxZoom: 19,
         attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · Radar: <a href="https://www.weather.gov/">NOAA/NWS</a>',
       }).addTo(map);
 

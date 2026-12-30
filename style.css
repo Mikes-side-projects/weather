@@ -24,6 +24,9 @@ h2 { font-size: .95rem; color: var(--muted); margin-bottom: .5rem; }
 /* Radar */
 .radar { display: flex; flex-direction: column; background: var(--card); }
 #map { height: 58vh; height: 58svh; min-height: 300px; background: #e8ebed; z-index: 0; }
+@media (pointer: coarse) {
+  #map .leaflet-control-zoom a { width: 44px; height: 44px; line-height: 44px; }
+}
 .base { filter: grayscale(.85) contrast(.8) brightness(1.12); }
 .bar { display: grid; grid-template-columns: auto 1fr; gap: .5rem .75rem; align-items: center; padding: .6rem 1rem; }
 .age { font-weight: 700; font-size: 1.1rem; }
