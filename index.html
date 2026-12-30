@@ -27,6 +27,11 @@
             <i :class="{ ready: f.ready, on: f.ts === shown }"></i>
           </template>
         </div>
+        <div class="key" role="img" aria-label="Rain runs from light green to red and purple as it gets heavier. Snow runs from light to dark blue.">
+          <span>Rain</span><i :style="rainScale"></i>
+          <span>Snow</span><i :style="snowScale"></i>
+          <span>light → heavy</span>
+        </div>
       </div>
       <p class="error" x-cloak x-show="error" x-text="error" role="status"></p>
     </section>
@@ -58,7 +63,7 @@
                   <span class="muted" x-text="h.name"></span>
                   <span class="icon" x-text="h.icon" role="img" :aria-label="h.label"></span>
                   <strong x-text="h.temp + '°'"></strong>
-                  <span class="rain" :class="{ dry: h.chance < 20 }" x-text="h.chance + '%'" :aria-label="h.chance + '% chance of rain'"></span>
+                  <span class="rain" :class="{ dry: h.chance < 20 }" x-text="h.chance + '%'" :aria-label="h.chance + '% chance of precipitation'"></span>
                 </li>
               </template>
             </ol>
@@ -86,7 +91,7 @@
                 </template>
               </ol>
               <div class="plots" tabindex="0" role="group"
-                   aria-label="Hourly temperature, chance of rain and cloud cover for 10 days. Use the left and right arrow keys to read each hour."
+                   aria-label="Hourly temperature, chance of precipitation and cloud cover for 10 days. Use the left and right arrow keys to read each hour."
                    @pointermove="point($event)" @pointerdown="point($event)" @pointerleave="hover = null" @blur="hover = null"
                    @keydown.left.prevent="step(-1)" @keydown.right.prevent="step(1)" @keydown.escape="hover = null">
                 <div class="legend"><span><i class="k-temp"></i>Temperature</span></div>
@@ -101,7 +106,7 @@
                   </svg>
                 </div>
                 <div class="legend">
-                  <span><i class="k-rain"></i>Chance of rain</span>
+                  <span><i class="k-rain"></i>Chance of precipitation</span>
                   <span><i class="k-cloud"></i>Cloud cover</span>
                 </div>
                 <div class="plot">
@@ -133,7 +138,7 @@
                 <li>
                   <span x-text="d.name"></span>
                   <span class="icon" x-text="d.icon" role="img" :aria-label="d.label"></span>
-                  <span class="rain" :class="{ dry: d.chance < 20 }" x-text="d.chance + '%'" :aria-label="d.chance + '% chance of rain'"></span>
+                  <span class="rain" :class="{ dry: d.chance < 20 }" x-text="d.chance + '%'" :aria-label="d.chance + '% chance of precipitation'"></span>
                   <span class="muted num" x-text="d.min + '°'"></span>
                   <span class="range"><i :style="`left:${d.left}%;width:${d.width}%`"></i></span>
                   <strong class="num" x-text="d.max + '°'"></strong>

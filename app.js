@@ -7,16 +7,26 @@ const VIEW_RADIUS_MILES = 25;
 const MAX_FRAMES = 12;           // about an hour
 const FRAME_MS = 350;
 const LAST_FRAME_MS = 1500;      // linger on the newest frame
-const FRAME_TIMEOUT_MS = 15000;  // give up on a frame that hangs
+const IMAGE_TIMEOUT_MS = 15000;  // give up on an image that hangs
 const PARALLEL_FRAMES = 3;
 const STALE_MINUTES = 20;
 const MINUTE = 60000;
 const FRAME_STEP = 5 * MINUTE;
-const RETRY_MS = 10000;
+// NOAA appears to block browsers that ask for too much, so back off when refused.
+const RETRY_MS = 15000;
+const MAX_RETRY_MS = 5 * MINUTE;
 
-// NOAA/NWS quality-controlled national radar mosaic, a new scan about every 2 minutes.
-const RADAR_URL = 'https://opengeo.ncep.noaa.gov/geoserver/conus/conus_bref_qcd/ows';
-const RADAR_LAYER = 'conus_bref_qcd';
+// Each radar frame is one picture of a whole area, so moving around inside it
+// costs no extra requests. The wide area loads only once the view leaves home.
+// NOAA's data is about 1 km per pixel.
+const HOME_AREA = { miles: 200, size: 1024 };
+const WIDE_AREA = { miles: 800, size: 1024, wide: true };
+
+// NOAA/NWS national radar mosaics, each updated about every 2 minutes. The page
+// merges them: one says how hard it is falling, the other says rain or snow.
+const INTENSITY = 'conus_bref_qcd';
+const TYPE = 'conus_pcpn_typ'; // has no category for ice
+const radarUrl = (layer) => `https://opengeo.ncep.noaa.gov/geoserver/conus/${layer}/ows`;
 
 const FORECAST_URL = 'https://api.open-meteo.com/v1/forecast?' + new URLSearchParams({
   latitude: CENTER[0],
@@ -40,8 +50,8 @@ async function get(url) {
 }
 
 // The real times of the scans NOAA has right now, oldest first.
-async function getScanTimes() {
-  const res = await get(`${RADAR_URL}?service=WMS&version=1.3.0&request=GetCapabilities`);
+async function getScanTimes(layer) {
+  const res = await get(`${radarUrl(layer)}?service=WMS&version=1.3.0&request=GetCapabilities`);
   const xml = new DOMParser().parseFromString(await res.text(), 'text/xml');
   const list = xml.querySelector('Dimension[name="time"]')?.textContent ?? '';
   const times = list.split(',').map((t) => Date.parse(t.trim())).filter(Number.isFinite);
@@ -76,20 +86,201 @@ function keepFresh(refresh, everyMs, minGapMs) {
   window.addEventListener('online', () => run(0));
 }
 
+// --- Radar colors ----------------------------------------------------------
+
+// NOAA only serves pictures, so intensity is read back from the picture's color.
+// This is NOAA's scale from -26 to 71 dBZ, one color per dBZ.
+const NOAA_MIN_DBZ = -26;
+const NOAA_SCALE = (
+  '908672 918969 938c60 958f57 999458 9e9a61 a4a16b a9a874 afaf7e b5b587 bbbc91 c2c39b c8caa5 ced0af '
+  + 'ced1b4 c7cbb4 c1c5b4 babfb4 b3b9b4 adb3b4 a7aeb4 a2a8b4 9ca3b5 969db4 8f97b4 858fb1 7b88ae 7181ac '
+  + '687aa9 5f73a7 596fa5 536aa3 4c65a2 46609f 4566a4 4b75ad 5085b7 5595c0 5ba5ca 5cb1ca 5ab9c1 58c1b8 '
+  + '55c9af 53d2a6 4bd694 3dd677 30d65b 22d63e 15d622 0dce13 0dbe12 0caf11 0c9f10 0b8f0f 0b840e 0a7b0d '
+  + '0a730c 096a0a 096209 216b08 538506 84a004 b5ba03 e6d401 fddd04 f8d30d f4ca17 f0c120 ecb829 ecb229 '
+  + 'f0b220 f4b217 f9b10e fcb104 f50101 e30405 d00808 bd0b0b ab0e0f a30e0f a60b0c a90808 ac0505 af0101 '
+  + 'fcf1ff f6d5fe f1b9fd eb9dfc e682fc e574fc eb74fd f174fd f675fe fc74fe a300f8 9300ef 8200e7 7100de'
+).split(' ').map(hexToRgb);
+const NOAA_TYPES = ['0450a4', 'c8c8c8', 'ff3232', '960096', '6effff', '00f900', '009700'].map(hexToRgb);
+const SNOW = 1; // position of snow in NOAA_TYPES; everything else is drawn as rain
+
+// Our colors, as [dBZ, color]. Echoes under MIN_DBZ rarely reach the ground.
+const MIN_DBZ = 5;
+const RAIN_COLORS = [[5, '93d993'], [20, '3dbb4c'], [30, '137a2b'], [36, 'e8d022'], [44, 'f08c1a'], [50, 'd9261c'], [60, '96106e']];
+const SNOW_COLORS = [[5, '9ad4f0'], [15, '5aaeea'], [25, '2a78d4'], [35, '1b479f'], [45, '1a1f66']];
+
+function hexToRgb(hex) {
+  return [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+}
+
+function nearestColor(palette, r, g, b) {
+  let best = 0;
+  let bestDistance = Infinity;
+  palette.forEach(([pr, pg, pb], i) => {
+    const distance = (r - pr) ** 2 + (g - pg) ** 2 + (b - pb) ** 2;
+    if (distance < bestDistance) { best = i; bestDistance = distance; }
+  });
+  return best;
+}
+
+// One color per whole dBZ, blended between the stops.
+function buildRamp(stops) {
+  return Array.from({ length: 80 }, (_, dbz) => {
+    const next = stops.findIndex(([at]) => at >= dbz);
+    if (next === 0) return hexToRgb(stops[0][1]);
+    if (next === -1) return hexToRgb(stops.at(-1)[1]);
+    const [from, a] = stops[next - 1];
+    const [to, b] = stops[next];
+    const mix = (dbz - from) / (to - from);
+    const end = hexToRgb(b);
+    return hexToRgb(a).map((v, i) => Math.round(v + (end[i] - v) * mix));
+  });
+}
+const RAIN_RAMP = buildRamp(RAIN_COLORS);
+const SNOW_RAMP = buildRamp(SNOW_COLORS);
+const cssScale = (stops) => `background:linear-gradient(90deg,${stops.map(([, c]) => `#${c}`).join()})`;
+
+// Tiles use few distinct colors, so remember each answer.
+const dbzCache = new Map();
+const snowCache = new Map();
+function remember(cache, r, g, b, compute) {
+  const key = (r << 16) | (g << 8) | b;
+  if (!cache.has(key)) cache.set(key, compute());
+  return cache.get(key);
+}
+const readDbz = (r, g, b) => remember(dbzCache, r, g, b, () => nearestColor(NOAA_SCALE, r, g, b) + NOAA_MIN_DBZ);
+const readSnow = (r, g, b) => remember(snowCache, r, g, b, () => nearestColor(NOAA_TYPES, r, g, b) === SNOW);
+
+const BLOCK = 8; // pixels per cell when looking for the nearest known type
+
+const blockAt = (i, size) => Math.floor(Math.floor(i / size) / BLOCK) * (size / BLOCK)
+  + Math.floor((i % size) / BLOCK);
+
+// For each block of the type picture: 1 snow, 0 rain, -1 nothing anywhere.
+// Blocks with no type take it from the nearest block that has one.
+function nearestTypes(types, size) {
+  const n = size / BLOCK;
+  const votes = new Int32Array(n * n);
+  const grid = new Int8Array(n * n).fill(-1);
+  const seen = new Uint8Array(n * n);
+  for (let i = 0; i < size * size; i += 1) {
+    if (!types[i * 4 + 3]) continue;
+    const cell = blockAt(i, size);
+    votes[cell] += readSnow(types[i * 4], types[i * 4 + 1], types[i * 4 + 2]) ? 1 : -1;
+    seen[cell] = 1;
+  }
+  const queue = [];
+  seen.forEach((yes, cell) => { if (yes) { grid[cell] = votes[cell] > 0 ? 1 : 0; queue.push(cell); } });
+  for (let q = 0; q < queue.length; q += 1) {
+    const cell = queue[q];
+    const x = cell % n;
+    for (const next of [x > 0 && cell - 1, x < n - 1 && cell + 1, cell >= n && cell - n, cell < n * n - n && cell + n]) {
+      if (next !== false && grid[next] === -1) { grid[next] = grid[cell]; queue.push(next); }
+    }
+  }
+  return grid;
+}
+
+// Hide echoes too faint to matter. Returns whether anything is left.
+function hideFaint(pixels) {
+  let any = false;
+  for (let at = 0; at < pixels.length; at += 4) {
+    if (!pixels[at + 3]) continue;
+    if (readDbz(pixels[at], pixels[at + 1], pixels[at + 2]) < MIN_DBZ) pixels[at + 3] = 0;
+    else any = true;
+  }
+  return any;
+}
+
+// Recolor an intensity picture in place, using the matching type picture.
+function mergeRadar(pixels, types, size) {
+  let grid = null; // only worked out if needed
+  for (let i = 0; i < size * size; i += 1) {
+    const at = i * 4;
+    if (!pixels[at + 3]) continue;
+    let snow;
+    if (types[at + 3]) {
+      snow = readSnow(types[at], types[at + 1], types[at + 2]);
+    } else {
+      grid ??= nearestTypes(types, size);
+      snow = grid[blockAt(i, size)] === 1;
+    }
+    const dbz = readDbz(pixels[at], pixels[at + 1], pixels[at + 2]);
+    [pixels[at], pixels[at + 1], pixels[at + 2]] = (snow ? SNOW_RAMP : RAIN_RAMP)[dbz];
+  }
+}
+
+// A square around the center, as map meters for NOAA and as Leaflet bounds.
+function createArea({ miles, size, wide = false }) {
+  const { x, y } = L.CRS.EPSG3857.project(L.latLng(CENTER));
+  const half = (miles * MILE) / Math.cos((CENTER[0] * Math.PI) / 180);
+  const corner = (dx, dy) => L.CRS.EPSG3857.unproject(L.point(x + dx, y + dy));
+  return {
+    size,
+    wide,
+    bbox: [x - half, y - half, x + half, y + half].map(Math.round).join(),
+    bounds: L.latLngBounds(corner(-half, -half), corner(half, half)),
+    layers: new Map(), // timestamp -> L.ImageOverlay
+    refreshing: false,
+  };
+}
+
+function loadImage(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const timeout = setTimeout(() => { img.src = ''; reject(new Error('Radar image timed out')); }, IMAGE_TIMEOUT_MS);
+    img.crossOrigin = 'anonymous'; // needed to read the pixels
+    img.onload = () => { clearTimeout(timeout); resolve(img); };
+    img.onerror = () => { clearTimeout(timeout); reject(new Error('Radar image failed')); };
+    img.src = url;
+  });
+}
+
+async function fetchRadarPixels(layer, ts, { bbox, size }) {
+  const img = await loadImage(`${radarUrl(layer)}?` + new URLSearchParams({
+    service: 'WMS', version: '1.1.1', request: 'GetMap', layers: layer, styles: '',
+    format: 'image/png', transparent: true, srs: 'EPSG:3857', width: size, height: size,
+    time: new Date(ts).toISOString(), bbox,
+  }));
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  context.drawImage(img, 0, 0);
+  return { canvas, context, image: context.getImageData(0, 0, size, size) };
+}
+
+const EMPTY_IMAGE = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+
+// The address of a finished, recolored picture for one frame.
+async function buildRadarImage(ts, typeTs, area) {
+  const getType = () => fetchRadarPixels(TYPE, typeTs, area);
+  // It is nearly always raining somewhere in the wide area, so get both at once.
+  // At home it is often dry, and then the type is not needed.
+  const [{ canvas, context, image }, early] = await Promise.all([
+    fetchRadarPixels(INTENSITY, ts, area),
+    area.wide ? getType() : null,
+  ]);
+  if (!hideFaint(image.data)) return EMPTY_IMAGE;
+  mergeRadar(image.data, (early ?? await getType()).image.data, area.size);
+  context.putImageData(image, 0, 0);
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve));
+  return URL.createObjectURL(blob);
+}
+
 // --- Radar -----------------------------------------------------------------
 
 function radar() {
   // Leaflet objects stay out of Alpine's reactive state; proxies break them.
-  let map, dot, timer, retry;
-  let refreshing = false;
-  const layers = new Map(); // timestamp -> L.TileLayer
-  const gaps = new Set();   // layers waiting to retry failed tiles
+  let map, dot, home, wide, timer, retry;
+  let area; // the one on screen: home or wide
+  let retryMs = RETRY_MS;
 
   return {
     frames: [],   // [{ ts, ready }], oldest first
     shown: null,  // timestamp of the frame on screen
     playing: true,
-    incomplete: false, // tiles still missing, e.g. just after zooming
+    rainScale: cssScale(RAIN_COLORS),
+    snowScale: cssScale(SNOW_COLORS),
     error: '',
     now: Date.now(),
 
@@ -103,7 +294,6 @@ function radar() {
     },
     get frameText() {
       if (this.shown === null) return '';
-      if (this.incomplete) return 'Loading radar for this area…';
       const behind = Math.round((this.newest - this.shown) / MINUTE);
       return `${clock(this.shown)} · ` + (behind ? `${behind} min earlier` : 'newest');
     },
@@ -124,11 +314,12 @@ function radar() {
         dragging: !touch,
         scrollWheelZoom: false,
         fadeAnimation: false,
-        zoomControl: !touch,
-        minZoom: 6,
+        zoomControl: false,
+        maxBoundsViscosity: 1,
         maxZoom: 12,
       });
       map.attributionControl.setPrefix(false);
+      if (!touch) L.control.zoom({ position: 'bottomright' }).addTo(map);
       map.fitBounds(L.latLng(CENTER).toBounds(VIEW_RADIUS_MILES * 2 * MILE));
       L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
         className: 'base',
@@ -138,7 +329,19 @@ function radar() {
       dot = L.circleMarker(CENTER, {
         radius: 7, color: '#fff', weight: 3, fillColor: '#1769e0', fillOpacity: 1, interactive: false,
       }).addTo(map);
-      new ResizeObserver(() => map.invalidateSize()).observe(map.getContainer());
+
+      home = createArea(HOME_AREA);
+      wide = createArea(WIDE_AREA);
+      area = home;
+      map.setMaxBounds(wide.bounds);
+      const fit = () => {
+        map.invalidateSize();
+        // Stop zooming out before the view is bigger than the radar.
+        map.setMinZoom(Math.max(6, map.getBoundsZoom(wide.bounds, true)));
+      };
+      fit();
+      new ResizeObserver(fit).observe(map.getContainer());
+      map.on('moveend', () => this.pickArea());
     },
 
     // The position is only used to draw the dot. It is never sent anywhere.
@@ -151,28 +354,55 @@ function radar() {
       }, () => {}, { maximumAge: 5 * MINUTE, timeout: 15000 });
     },
 
+    pickArea() {
+      const next = home.bounds.contains(map.getBounds()) ? home : wide;
+      if (next === area) return;
+      area.layers.get(this.shown)?.setOpacity(0);
+      area = next;
+      this.shown = null;
+      this.error = '';
+      this.frames = [...area.layers.keys()].sort((a, b) => a - b).map((ts) => ({ ts, ready: true }));
+      this.show(this.newest);
+      this.refresh();
+    },
+
     async refresh() {
-      if (refreshing) return;
-      refreshing = true;
+      // The view can switch areas while this waits, so hold on to this one.
+      const target = area;
+      const { layers } = target;
+      const onScreen = () => target === area;
+      if (target.refreshing) return;
+      target.refreshing = true;
       this.now = Date.now();
       try {
-        const wanted = pickFrames(await getScanTimes());
+        const [times, typeTimes] = await Promise.all([getScanTimes(INTENSITY), getScanTimes(TYPE)]);
+        const wanted = pickFrames(times);
+        // The two layers are scanned separately, so pair each frame with the closest type.
+        const typeFor = (ts) => typeTimes.reduce((a, b) => (Math.abs(b - ts) < Math.abs(a - ts) ? b : a));
 
         const missing = wanted.filter((ts) => !layers.has(ts)).reverse(); // newest first
-        const old = this.frames.filter((f) => f.ready);
-        this.frames = [...new Set([...old.map((f) => f.ts), ...wanted])]
-          .sort((a, b) => a - b)
-          .map((ts) => ({ ts, ready: layers.has(ts) }));
+        const listFrames = () => {
+          if (!onScreen()) return;
+          this.frames = [...new Set([...layers.keys(), ...wanted])]
+            .sort((a, b) => a - b)
+            .map((ts) => ({ ts, ready: layers.has(ts) }));
+        };
+        listFrames();
 
         const worker = async () => {
-          while (missing.length) await this.loadFrame(missing.shift());
+          while (missing.length && onScreen()) {
+            const ts = missing.shift();
+            await this.loadFrame(ts, typeFor(ts), target);
+            listFrames();
+          }
         };
         await Promise.all(Array.from({ length: PARALLEL_FRAMES }, worker));
+        if (!onScreen()) return;
 
         // Drop expired frames only once there is something newer to show.
         if (wanted.some((ts) => layers.has(ts))) {
           for (const [ts, layer] of layers) {
-            if (!wanted.includes(ts)) { layer.remove(); layers.delete(ts); gaps.delete(layer); }
+            if (!wanted.includes(ts)) this.dropFrame(ts, layers);
           }
           this.frames = this.frames.filter((f) => layers.has(f.ts));
           if (!layers.has(this.shown)) this.show(this.newest);
@@ -182,74 +412,58 @@ function radar() {
           : failed === wanted.length ? 'Radar images are not loading right now. Trying again shortly.'
           : `${failed} of ${wanted.length} radar frames did not load. Trying again shortly.`;
       } catch (err) {
+        if (!onScreen()) return;
         console.warn('Radar refresh failed:', err);
         this.error = this.newest
           ? 'Radar could not be updated. Showing the last frames received.'
           : 'Radar is unavailable right now. Trying again shortly.';
       } finally {
-        refreshing = false;
-        clearTimeout(retry);
-        if (this.error) retry = setTimeout(() => this.refresh(), RETRY_MS);
+        target.refreshing = false;
+        if (onScreen()) clearTimeout(retry);
+        if (onScreen() && this.error) {
+          retry = setTimeout(() => this.refresh(), retryMs);
+          retryMs = Math.min(retryMs * 2, MAX_RETRY_MS);
+        } else if (onScreen()) {
+          retryMs = RETRY_MS;
+        }
       }
     },
 
-    // Preload one frame invisibly. A frame with any missing tile is discarded,
-    // because a gap would look the same as "no rain here".
-    loadFrame(ts) {
-      return new Promise((resolve) => {
-        const layer = L.tileLayer.wms(RADAR_URL, {
-          layers: RADAR_LAYER,
-          time: new Date(ts).toISOString(),
-          format: 'image/png',
-          transparent: true,
-          version: '1.1.1',
-          tileSize: 512, // fewer requests per frame
-          opacity: 0,
-          zIndex: 10,
-          className: 'rain-tiles',
+    // Preload one frame invisibly. A frame missing either picture is left out,
+    // because it could look like "no rain here" or show snow as rain.
+    async loadFrame(ts, typeTs, target) {
+      try {
+        const url = await buildRadarImage(ts, typeTs, target);
+        const layer = L.imageOverlay(url, target.bounds, { opacity: 0, className: 'rain', interactive: false });
+        await new Promise((resolve, reject) => {
+          layer.on('load', resolve).on('error', reject).addTo(map);
         });
-        let failed = false;
-        const finish = (ok) => {
-          clearTimeout(timeout);
-          layer.off('load', onLoad).off('tileerror', onError);
-          if (ok) {
-            layers.set(ts, layer);
-            layer.on('tileerror', () => this.retryTiles(layer));
-            const frame = this.frames.find((f) => f.ts === ts);
-            if (frame) frame.ready = true;
-            if (this.shown === null || !this.playing) this.show(this.newest);
-          } else {
-            layer.remove();
-          }
-          resolve();
-        };
-        const onError = () => { failed = true; };
-        const onLoad = () => finish(!failed);
-        const timeout = setTimeout(() => finish(false), FRAME_TIMEOUT_MS);
-        layer.on('load', onLoad).on('tileerror', onError).addTo(map);
-      });
+        target.layers.set(ts, layer);
+        if (target !== area) return;
+        const frame = this.frames.find((f) => f.ts === ts);
+        if (frame) frame.ready = true;
+        if (this.shown === null || !this.playing) this.show(this.newest);
+      } catch (err) {
+        console.warn('Radar frame failed:', err);
+      }
     },
 
-    // Tiles can also fail later, after a zoom or pan. Reload that frame.
-    retryTiles(layer) {
-      if (gaps.has(layer)) return;
-      gaps.add(layer);
-      setTimeout(() => {
-        gaps.delete(layer);
-        if (map.hasLayer(layer)) layer.redraw();
-      }, RETRY_MS);
+    dropFrame(ts, layers) {
+      const layer = layers.get(ts);
+      layer.remove();
+      layers.delete(ts);
+      URL.revokeObjectURL(layer._url);
     },
 
     show(ts) {
       if (ts === null) return;
-      layers.get(ts)?.setOpacity(0.7);
-      if (this.shown !== ts) layers.get(this.shown)?.setOpacity(0);
+      area.layers.get(ts)?.setOpacity(0.75);
+      if (this.shown !== ts) area.layers.get(this.shown)?.setOpacity(0);
       this.shown = ts;
     },
 
     tick() {
       clearTimeout(timer);
-      this.incomplete = [...layers.values()].some((l) => l.isLoading() || gaps.has(l));
       const ready = this.ready;
       if (this.playing && ready.length > 1) {
         const next = ready.find((f) => f.ts > this.shown) ?? ready[0];
@@ -334,7 +548,7 @@ function shapeChart(current, hourly) {
     hours: hourly.time.map((time, i) => ({
       name: localTime(time, { weekday: 'short', hour: 'numeric' }),
       temp: temps[i] === null ? '–' : `${Math.round(temps[i])}°`,
-      rain: `Rain ${hourly.precipitation_probability[i] ?? '–'}%`,
+      rain: `Precip ${hourly.precipitation_probability[i] ?? '–'}%`,
       cloud: `Clouds ${hourly.cloud_cover[i] ?? '–'}%`,
     })),
   };
