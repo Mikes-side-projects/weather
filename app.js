@@ -380,6 +380,17 @@ function radar() {
       fit();
       new ResizeObserver(fit).observe(map.getContainer());
       map.on('moveend', () => this.pickArea());
+
+      // Leaflet ignores a pinch when the second finger lands outside the map,
+      // which is easy to do on a phone. Pass those along. (Leaflet is pinned to
+      // 1.9.4, so using its internal handler is safe.)
+      const box = map.getContainer();
+      document.addEventListener('touchstart', (e) => {
+        const [first, second] = e.touches;
+        if (second && box.contains(first.target) && !box.contains(second.target)) {
+          map.touchZoom._onTouchStart(e);
+        }
+      }, { passive: false });
     },
 
     // The position is only used to draw the dot. It is never sent anywhere.
