@@ -702,8 +702,6 @@ function shapePeriods(hourly, now) {
 function shapeForecast({ current, hourly, daily }) {
   const minute = { hour: 'numeric', minute: '2-digit' };
   const start = Math.max(0, hourly.time.indexOf(current.time.slice(0, 13) + ':00'));
-  const low = Math.min(...daily.temperature_2m_min);
-  const span = Math.max(...daily.temperature_2m_max) - low || 1;
 
   const conditions = {
     ...describe(current.weather_code, current.is_day),
@@ -731,22 +729,15 @@ function shapeForecast({ current, hourly, daily }) {
         ...(n ? {} : conditions), // "Now" should match the reading above
       };
     }),
-    days: daily.time.map((time, i) => {
-      const min = daily.temperature_2m_min[i];
-      const max = daily.temperature_2m_max[i];
-      return {
-        time,
-        ...describe(dayCode(daily.weather_code[i], hourly.cloud_cover.slice(i * 24, i * 24 + 24))),
-        name: i ? localTime(time, { weekday: 'short' }) : 'Today',
-        date: localTime(time, { weekday: 'short', month: 'numeric', day: 'numeric' }).replace(',', ''),
-        amount: daily.precipitation_sum[i] >= 0.005 ? daily.precipitation_sum[i].toFixed(2) : '',
-        min: Math.round(min),
-        max: Math.round(max),
-        chance: daily.precipitation_probability_max[i] ?? 0,
-        left: ((min - low) / span) * 100,
-        width: ((max - min) / span) * 100,
-      };
-    }),
+    days: daily.time.map((time, i) => ({
+      time,
+      ...describe(dayCode(daily.weather_code[i], hourly.cloud_cover.slice(i * 24, i * 24 + 24))),
+      date: localTime(time, { weekday: 'short', month: 'numeric', day: 'numeric' }).replace(',', ''),
+      amount: daily.precipitation_sum[i] >= 0.005 ? daily.precipitation_sum[i].toFixed(2) : '',
+      min: Math.round(daily.temperature_2m_min[i]),
+      max: Math.round(daily.temperature_2m_max[i]),
+      chance: daily.precipitation_probability_max[i] ?? 0,
+    })),
   };
 }
 

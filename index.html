@@ -80,8 +80,10 @@
           <section class="wide">
             <h2>10 days</h2>
 
-            <!-- Wide screens: day columns with hourly charts lined up underneath -->
-            <div class="outlook">
+            <!-- Day columns with hourly charts lined up underneath. Swipes sideways on phones. -->
+            <div class="outlook" @scroll="hover = null">
+            <div class="outlook-days">
+              <i class="gutter" aria-hidden="true"></i>
               <ol class="cols">
                 <template x-for="d in data.days" :key="d.time">
                   <li>
@@ -96,13 +98,22 @@
               </ol>
               <div class="plots" tabindex="0" role="group"
                    aria-label="Hourly temperature, chance of precipitation and cloud cover for 10 days. Use the left and right arrow keys to read each hour."
-                   @pointermove="point($event)" @pointerdown="point($event)" @pointerleave="hover = null" @blur="hover = null"
+                   @pointermove="$event.pointerType === 'mouse' && point($event)" @click="point($event)"
+                   @pointerleave="if ($event.pointerType === 'mouse') hover = null" @blur="hover = null"
                    @keydown.left.prevent="step(-1)" @keydown.right.prevent="step(1)" @keydown.escape="hover = null">
+                <div class="tip" x-show="hover !== null" :style="`left:${hoverX}%;transform:translateX(-${hoverX}%)`" aria-live="polite">
+                  <strong x-text="hovered.name"></strong>
+                  <span x-text="hovered.temp"></span>
+                  <span x-text="hovered.rain"></span>
+                  <span x-text="hovered.cloud"></span>
+                </div>
                 <div class="legend"><span><i class="k-temp"></i>Temperature</span></div>
-                <div class="plot">
-                  <template x-for="t in data.chart.ticks" :key="t.value">
-                    <span class="tick" :style="`top:${t.y}%`" x-text="t.value + '°'"></span>
-                  </template>
+                <div class="plot temps">
+                  <div class="axis">
+                    <template x-for="t in data.chart.ticks" :key="t.value">
+                      <span class="tick" :style="`top:${t.y}%`" x-text="t.value + '°'"></span>
+                    </template>
+                  </div>
                   <svg viewBox="0 0 240 100" preserveAspectRatio="none" aria-hidden="true">
                     <path class="grid" :d="data.chart.tempGrid"></path>
                     <path class="freezing" :d="data.chart.freezing"></path>
@@ -114,9 +125,11 @@
                   <span><i class="k-cloud"></i>Cloud cover</span>
                 </div>
                 <div class="plot">
-                  <span class="tick" style="top:0">100%</span>
-                  <span class="tick" style="top:50%">50%</span>
-                  <span class="tick" style="top:100%">0%</span>
+                  <div class="axis">
+                    <span class="tick" style="top:0">100%</span>
+                    <span class="tick" style="top:50%">50%</span>
+                    <span class="tick" style="top:100%">0%</span>
+                  </div>
                   <svg viewBox="0 0 240 100" preserveAspectRatio="none" aria-hidden="true">
                     <path class="cloud-area" :d="data.chart.cloudArea"></path>
                     <path class="grid" :d="data.chart.percentGrid"></path>
@@ -127,28 +140,9 @@
                 </div>
                 <i class="marker now-line" :style="`left:${data.chart.now}%`"></i>
                 <i class="marker" x-show="hover !== null" :style="`left:${hoverX}%`"></i>
-                <div class="tip" x-show="hover !== null" :style="`left:${hoverX}%;transform:translateX(-${hoverX}%)`" aria-live="polite">
-                  <strong x-text="hovered.name"></strong>
-                  <span x-text="hovered.temp"></span>
-                  <span x-text="hovered.rain"></span>
-                  <span x-text="hovered.cloud"></span>
-                </div>
               </div>
             </div>
-
-            <!-- Phones: the simple list -->
-            <ol class="days">
-              <template x-for="d in data.days" :key="d.time">
-                <li>
-                  <span x-text="d.name"></span>
-                  <span class="icon" x-text="d.icon" role="img" :aria-label="d.label"></span>
-                  <span class="rain" :class="{ dry: d.chance < 20 }" x-text="d.chance + '%'" :aria-label="d.chance + '% chance of precipitation'"></span>
-                  <span class="muted num" x-text="d.min + '°'"></span>
-                  <span class="range"><i :style="`left:${d.left}%;width:${d.width}%`"></i></span>
-                  <strong class="num" x-text="d.max + '°'"></strong>
-                </li>
-              </template>
-            </ol>
+            </div>
           </section>
       </template>
       <template x-if="data">
