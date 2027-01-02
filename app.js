@@ -39,7 +39,7 @@ const FORECAST_URL = 'https://api.open-meteo.com/v1/forecast?' + new URLSearchPa
   models: `${MAIN_MODEL},${TEMPERATURE_MODEL}`,
   current: 'temperature_2m,apparent_temperature,weather_code,wind_speed_10m,is_day',
   hourly: 'temperature_2m,apparent_temperature,precipitation_probability,cloud_cover,weather_code,is_day',
-  daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,sunrise,sunset',
+  daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,sunrise,sunset',
   forecast_days: 10,
   temperature_unit: 'fahrenheit',
   wind_speed_unit: 'mph',
@@ -619,6 +619,26 @@ function dayCode(code, clouds) {
   return skyCode(daytime.reduce((sum, c) => sum + c, 0) / daytime.length);
 }
 
+// --- Chance of precipitation -----------------------------------------------
+
+// For about the next day and a half each hour has its own chance, and showing
+// only the highest one understates the odds of rain at some point. Combining the
+// peak of each 6-hour block matched a year of Greensboro rain days much better.
+// Further out, each number already covers 6 hours, so the highest one is right.
+const HOURLY_CHANCES = 30; // hours ahead that are safely in the hourly part
+
+function chanceOver(hourly, from, to, now) {
+  let dry = 1;
+  let later = 0;
+  for (let start = from - (from % 6); start < to; start += 6) {
+    const block = hourly.precipitation_probability.slice(Math.max(start, from), Math.min(start + 6, to));
+    const peak = Math.max(0, ...block.map((chance) => chance ?? 0));
+    if (start - now < HOURLY_CHANCES) dry *= 1 - peak / 100;
+    else later = Math.max(later, peak);
+  }
+  return Math.max(Math.round((1 - dry) * 100), later);
+}
+
 // --- Today and tonight -----------------------------------------------------
 
 const LIKELY = 50;   // percent chance to call it likely
@@ -639,14 +659,17 @@ function precipitationName(hours) {
 }
 
 // One line on when to expect precipitation, like "Rain likely 9 PM to 2 AM".
-function describeTiming(hours, isDay, underWay) {
-  const chance = Math.max(...hours.map((h) => h.chance));
+function describeTiming(hours, chance, isDay, underWay) {
   if (chance < POSSIBLE) {
     const span = !isDay ? 'all night' : underWay ? 'for the rest of the day' : 'all day';
     return `${chance < 10 ? 'Dry' : 'Probably dry'} ${span}`;
   }
   const likely = chance >= LIKELY;
-  const matches = hours.filter((h) => h.chance >= (likely ? LIKELY : POSSIBLE));
+  // The combined chance can be higher than any single hour. Then name the hours
+  // closest to the peak.
+  const level = likely ? LIKELY : POSSIBLE;
+  const peak = Math.max(...hours.map((h) => h.chance));
+  const matches = hours.filter((h) => h.chance >= (peak >= level ? level : peak * 0.6));
   const name = precipitationName(matches);
   const what = likely ? `${name} likely` : `Chance of ${name.toLowerCase()}`;
 
@@ -662,6 +685,13 @@ function describeTiming(hours, isDay, underWay) {
   const to = stretches.at(-1).to;
   const end = hours.length - 1;
   const name12 = (i) => hours[i].name;
+  if (peak < level) { // the odds add up, but no single hour stands out
+    return `${what} ${from === 0 && to === end ? 'at some point'
+      : from === to ? `around ${name12(from)}`
+      : from === 0 ? `sometime before ${name12(to)}`
+      : to === end ? `sometime after ${name12(from)}`
+      : `sometime ${name12(from)} to ${name12(to)}`}`;
+  }
   const when = from === 0 && to === end ? (isDay ? (underWay ? 'for the rest of the day' : 'all day') : 'all night')
     : from === to ? `around ${name12(from)}`
     : from === 0 ? `until ${name12(to)}`
@@ -688,7 +718,7 @@ function shapePeriods(hourly, now) {
     }
     // The coldest hour is often just after 6 AM, so let nights run a bit longer.
     const temps = hourly.temperature_2m.slice(Math.max(start, 0), start + (isDay ? 13 : 14)).filter((t) => t !== null);
-    const chance = Math.max(...hours.map((h) => h.chance));
+    const chance = chanceOver(hourly, Math.max(start, now), start + 12, now);
     const wet = hours.map((h) => h.code).filter(isWet);
     const foggy = hours.filter((h) => h.code === 45 || h.code === 48).length > hours.length / 2;
     const clouds = hours.reduce((sum, h) => sum + (h.clouds ?? 0), 0) / hours.length;
@@ -700,7 +730,7 @@ function shapePeriods(hourly, now) {
       ...describe(code, isDay ? 1 : 0),
       temp: `${isDay ? 'High' : 'Low'} ${Math.round(isDay ? Math.max(...temps) : Math.min(...temps))}°`,
       chance,
-      timing: describeTiming(hours, isDay, now > start),
+      timing: describeTiming(hours, chance, isDay, now > start),
     };
   });
 }
@@ -770,7 +800,7 @@ function shapeForecast({ current, hourly, daily }) {
       amount: daily.precipitation_sum[i] >= 0.005 ? daily.precipitation_sum[i].toFixed(2) : '',
       min: Math.round(daily.temperature_2m_min[i]),
       max: Math.round(daily.temperature_2m_max[i]),
-      chance: daily.precipitation_probability_max[i] ?? 0,
+      chance: chanceOver(hourly, i * 24, i * 24 + 24, start),
     })),
   };
 }
