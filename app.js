@@ -28,11 +28,17 @@ const INTENSITY = 'conus_bref_qcd';
 const TYPE = 'conus_pcpn_typ'; // has no category for ice
 const radarUrl = (layer) => `https://opengeo.ncep.noaa.gov/geoserver/conus/${layer}/ows`;
 
+// Temperatures come from NOAA's National Blend, which was closer to the local
+// airport's readings than Open-Meteo's default, mostly for lows a few days out.
+// Conditions stay on the default: the blend calls days of slight chances "drizzle".
+const MAIN_MODEL = 'best_match';
+const TEMPERATURE_MODEL = 'ncep_nbm_conus';
 const FORECAST_URL = 'https://api.open-meteo.com/v1/forecast?' + new URLSearchParams({
   latitude: CENTER[0],
   longitude: CENTER[1],
+  models: `${MAIN_MODEL},${TEMPERATURE_MODEL}`,
   current: 'temperature_2m,apparent_temperature,weather_code,wind_speed_10m,is_day',
-  hourly: 'temperature_2m,precipitation_probability,cloud_cover,weather_code,is_day',
+  hourly: 'temperature_2m,apparent_temperature,precipitation_probability,cloud_cover,weather_code,is_day',
   daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,sunrise,sunset',
   forecast_days: 10,
   temperature_unit: 'fahrenheit',
@@ -699,6 +705,34 @@ function shapePeriods(hourly, now) {
   });
 }
 
+// Merge the two models into one plain forecast. Where the temperature model has
+// a gap, the main model fills it.
+function blendModels({ current, hourly, daily }) {
+  const merge = (group) => {
+    const merged = { time: group.time };
+    for (const key of Object.keys(group)) {
+      if (!key.endsWith(`_${MAIN_MODEL}`)) continue;
+      const name = key.slice(0, -MAIN_MODEL.length - 1);
+      const better = name.includes('temperature') ? group[`${name}_${TEMPERATURE_MODEL}`] : null;
+      merged[name] = group[key].map((v, i) => better?.[i] ?? v);
+    }
+    return merged;
+  };
+  const hours = merge(hourly);
+
+  // "Current" only comes from the main model, so read the temperature for this
+  // minute off the merged hours to match the rest of the page.
+  const at = hours.time.indexOf(current.time.slice(0, 13) + ':00');
+  const part = Number(current.time.slice(14, 16)) / 60;
+  const now = { ...current };
+  for (const name of ['temperature_2m', 'apparent_temperature']) {
+    const from = hours[name][at];
+    const to = hours[name][at + 1] ?? from;
+    if (from != null) now[name] = from + (to - from) * part;
+  }
+  return { current: now, hourly: hours, daily: merge(daily) };
+}
+
 function shapeForecast({ current, hourly, daily }) {
   const minute = { hour: 'numeric', minute: '2-digit' };
   const start = Math.max(0, hourly.time.indexOf(current.time.slice(0, 13) + ':00'));
@@ -761,7 +795,7 @@ function forecast() {
 
     async refresh() {
       try {
-        this.data = shapeForecast(await (await get(FORECAST_URL)).json());
+        this.data = shapeForecast(blendModels(await (await get(FORECAST_URL)).json()));
         this.updated = Date.now();
         this.error = '';
       } catch (err) {
